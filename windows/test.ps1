@@ -1,4 +1,4 @@
-# dsh-guard Windows 版的测试。
+﻿# dsh-guard Windows 版的测试。
 #
 # 在 Linux 上也能跑（pwsh 7 + python3 提供真端口），但**它不能代替 Windows 实测**：
 # Start-Process 重定向、桌面版 exe 的路径探测、GUI 弹窗，这些只有真 Windows 能验。
@@ -31,9 +31,32 @@ function Add-Plugin($box, [string]$name, [bool]$broken = $false) {
 
 function Set-Patch($box, [string]$text) { Set-Content -LiteralPath $box.patch -Value $text -Encoding UTF8 }
 
+# 本机可能只有 Windows PowerShell 5.1（没有 pwsh 7）。优先 pwsh，退回 powershell。
+$psExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { (Get-Command pwsh).Source } elseif (Get-Command powershell -ErrorAction SilentlyContinue) { (Get-Command powershell).Source } else { "" }
+
 function Run-Guard($box, [string[]]$extra = @()) {
-  $out = & pwsh -NoProfile -File $guard -DshHome $box.home @extra 2>&1 | Out-String
-  return [pscustomobject]@{ code = $LASTEXITCODE; out = $out }
+  if ($psExe -eq "") { return [pscustomobject]@{ code = 127; out = "no powershell/pwsh found" } }
+  # -NoPopup：测试里没人点弹窗，否则 -NoLaunch 会卡在 MessageBox 上。
+  # 用 .NET Process 而不是 Start-Process：PS 5.1 的 Start-Process -PassThru 在
+  # ShellExecute 路径下 ExitCode 会返回 $null，导致「稳定服务才算好」误判失败。
+  # 异步读输出：dsh-guard 会启动 fake app，子进程可能继承管道写端，同步 ReadToEnd 会等死。
+  $argList = @('-NoProfile','-File',$guard,'-DshHome',$box.home,'-NoPopup') + $extra
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $psExe
+  $psi.Arguments = (($argList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  $outTask = $proc.StandardOutput.ReadToEndAsync()
+  $errTask = $proc.StandardError.ReadToEndAsync()
+  $proc.WaitForExit(180000) | Out-Null
+  if (-not $proc.HasExited) { try { $proc.Kill() } catch { }; $proc.WaitForExit(3000) | Out-Null }
+  $out = if ($outTask.Wait(5000)) { $outTask.Result } else { "" }
+  $err = if ($errTask.Wait(5000)) { $errTask.Result } else { "" }
+  $code = if ($proc.HasExited) { $proc.ExitCode } else { -1 }
+  return [pscustomobject]@{ code = $code; out = ($out + $err) }
 }
 
 function Get-Snapshots($box) {
@@ -87,18 +110,47 @@ Check "快照：连着两次得到两份" ($snaps2.Count -ge 2) ("$($snaps2.Coun
 Check "快照：第一份没被覆盖（A 的核心）" ($still -eq $firstText) $(if ($still -eq $firstText) { "同一份字节" } else { "被覆盖" })
 
 # ── 3. 宽限期（B） ──────────────────────────────────────────────────────────
-function New-FakeApp([string]$path, [int]$port, [bool]$crash) {
-  $serve = if ($crash) { "timeout 1 python3 -m http.server $port --bind 127.0.0.1 >/dev/null 2>&1" } else { "python3 -m http.server $port --bind 127.0.0.1 >/dev/null 2>&1" }
-  $body = "#!/usr/bin/env bash" + "`n" + "echo 'dsh web: http://127.0.0.1:$port/?token=x'" + "`n" + $serve + "`n"
-  Set-Content -LiteralPath $path -Value $body -Encoding UTF8 -NoNewline
-  & chmod +x $path
+function New-FakeApp([string]$base, [int]$port, [bool]$crash) {
+  $hasBash = [bool](Get-Command bash -ErrorAction SilentlyContinue)
+  if ($hasBash) {
+    $path = "$base.sh"
+    $serve = if ($crash) { "timeout 1 python3 -m http.server $port --bind 127.0.0.1 >/dev/null 2>&1" } else { "python3 -m http.server $port --bind 127.0.0.1 >/dev/null 2>&1" }
+    $body = "#!/usr/bin/env bash" + "`n" + "echo 'dsh web: http://127.0.0.1:$port/?token=x'" + "`n" + $serve + "`n"
+    Set-Content -LiteralPath $path -Value $body -Encoding UTF8 -NoNewline
+    & chmod +x $path
+    return $path
+  }
+  # 纯 Windows（没有 bash/python3）：用 .cmd 包一个 PowerShell TcpListener 来模拟被启动的 app
+  $server = "$base-server.ps1"
+  $serverBody = @'
+param([int]$Port)
+$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+$l.Start()
+while ($true) {
+  $c = $l.AcceptTcpClient()
+  $s = $c.GetStream()
+  $msg = "HTTP/1.1 200 OK`r`nContent-Length: 0`r`nConnection: close`r`n`r`n"
+  $bytes = [System.Text.Encoding]::ASCII.GetBytes($msg)
+  $s.Write($bytes, 0, $bytes.Length)
+  $s.Close(); $c.Close()
+}
+'@
+  Set-Content -LiteralPath $server -Value $serverBody -Encoding UTF8
+  $cmd = "$base.cmd"
+  $lines = @("@echo off", "echo dsh web: http://127.0.0.1:$port/?token=x")
+  if ($crash) { $lines += "exit /b 0" } else { $lines += "powershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0$(Split-Path -Leaf $server)`" $port" }
+  Set-Content -LiteralPath $cmd -Value ($lines -join "`r`n") -Encoding ASCII
+  return $cmd
 }
 
 function Get-FreePort {
   for ($i = 0; $i -lt 40; $i++) {
     $port = Get-Random -Minimum 41000 -Maximum 46000
-    $busy = & bash -c "ss -ltnH 'sport = :$port' 2>/dev/null | grep -q LISTEN" 2>$null
-    if ($LASTEXITCODE -ne 0) { return $port }
+    try {
+      $l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
+      $l.Start(); $l.Stop()
+      return $port
+    } catch { }
   }
   return 44999
 }
@@ -109,27 +161,36 @@ $quietPatch = @"
   name: "@deepseek-ai/dsh-client-ui-settings-general"
 "@
 
-$box = New-Sandbox
-Set-Patch $box $quietPatch
-$port = Get-FreePort
-$fake = Join-Path $box.root "fake-crash.sh"
-New-FakeApp $fake $port $true
-$r = Run-Guard $box @("-AppPath", $fake, "-WaitSec", "6", "-GraceSec", "4", "-Runtime", "python3")
-$good = Test-Path (Join-Path $box.home "guard-snapshots/last-good/cordis.patch.yml")
-Check "宽限期：起来又崩的不算成功" ($r.code -ne 0) ("退出码 " + $r.code)
-Check "宽限期：不写 last-good" (-not $good) $(if ($good) { "写了（错）" } else { "没写" })
-& bash -c "pkill -f 'http.server $port' 2>/dev/null" 2>$null | Out-Null
+function Stop-FakeApp([int]$port) {
+  if (Get-Command bash -ErrorAction SilentlyContinue) {
+    & bash -c "pkill -f 'http.server $port' 2>/dev/null" 2>$null | Out-Null
+    return
+  }
+  try {
+    $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($conn) { Stop-Process -Id $conn.OwningProcess -Force -ErrorAction SilentlyContinue }
+  } catch { }
+}
 
 $box = New-Sandbox
 Set-Patch $box $quietPatch
 $port = Get-FreePort
-$fake = Join-Path $box.root "fake-stable.sh"
-New-FakeApp $fake $port $false
-$r = Run-Guard $box @("-AppPath", $fake, "-WaitSec", "8", "-GraceSec", "3", "-Runtime", "python3")
+$fake = New-FakeApp (Join-Path $box.root "fake-crash") $port $true
+$r = Run-Guard $box @("-AppPath", $fake, "-WaitSec", "6", "-GraceSec", "4")
+$good = Test-Path (Join-Path $box.home "guard-snapshots/last-good/cordis.patch.yml")
+Check "宽限期：起来又崩的不算成功" ($r.code -ne 0) ("退出码 " + $r.code)
+Check "宽限期：不写 last-good" (-not $good) $(if ($good) { "写了（错）" } else { "没写" })
+Stop-FakeApp $port
+
+$box = New-Sandbox
+Set-Patch $box $quietPatch
+$port = Get-FreePort
+$fake = New-FakeApp (Join-Path $box.root "fake-stable") $port $false
+$r = Run-Guard $box @("-AppPath", $fake, "-WaitSec", "8", "-GraceSec", "3")
 $good = Join-Path $box.home "guard-snapshots/last-good/cordis.patch.yml"
 Check "宽限期：稳定服务才算好" ($r.code -eq 0) ("退出码 " + $r.code)
 Check "宽限期：好的那份进 last-good" (Test-Path $good) $good
-& bash -c "pkill -f 'http.server $port' 2>/dev/null" 2>$null | Out-Null
+Stop-FakeApp $port
 
 # ── 汇总 ────────────────────────────────────────────────────────────────────
 $failed = @($results | Where-Object { -not $_.ok })

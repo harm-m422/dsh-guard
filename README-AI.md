@@ -79,6 +79,26 @@ engine  : dsh-liquid    enabled  v3.0.0  可加载（lib/index.js）
 
 改用户脚本前**先备份**（`cp script script.bak-$(date +%Y%m%d)`），改完 `bash -n` 验语法。
 
+## 备份（1.2 起）
+
+`dsh-guard backup …` 是硬链接快照，不是压缩存档（原因见 `接口-备份.md`：压缩比天花板 2.2×，
+而会话日志本身就是 zstd）。
+
+```bash
+dsh-guard backup create --reason manual     # 拍一张（首次约 100 MB，之后增量≈0）
+dsh-guard backup list --json                # 键是 backups[]
+dsh-guard backup verify <id>                # 通过才进 last-good
+dsh-guard backup restore <id> --dry-run     # 先看会改什么（默认就是 dry-run）
+dsh-guard backup restore <id> --yes         # 当前内容先进 pre-restore-<stamp>/
+dsh-guard backup delete <id>                # 进 trash/，不删
+dsh-guard backup auto                       # 定时器用：无变化 → skipped=no-change
+```
+
+定时：`./install.sh --timer`（systemd --user，每天一次）。
+设置页：装 `dsh-guard-panel` 插件后，设置里出现「guard · 备份」，只通过 CLI 工作。
+
+**恢复只依赖 rsync + tar + zstd/gzip**；任何第三方压缩器都不在恢复路径上。
+
 ## 卸载
 
 ```bash

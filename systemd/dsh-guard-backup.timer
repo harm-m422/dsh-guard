@@ -1,0 +1,11 @@
+[Unit]
+Description=每天跑一次 dsh-guard 自动备份
+
+[Timer]
+OnCalendar=daily
+# 开机后如果错过了当天那次，补跑一次
+Persistent=true
+RandomizedDelaySec=15m
+
+[Install]
+WantedBy=timers.target

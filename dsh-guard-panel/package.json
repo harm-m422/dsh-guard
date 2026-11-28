@@ -1,0 +1,23 @@
+{
+  "name": "dsh-guard-panel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Settings-page backups panel for dsh-guard: speaks only to the guard CLI.",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "README.md"
+  ],
+  "dsh": {
+    "client": {
+      "platform": "web"
+    }
+  }
+}

@@ -133,8 +133,17 @@ $ pwsh -NoProfile -File windows/test.ps1
 ```
 
 覆盖体检、快照轮转（连着两次不覆盖 / 不写固定 `.bak`）、宽限期两分支、`last-good`。
-它**不能代替 Windows 实测**：`Start-Process` 重定向、桌面版 exe 的路径探测、GUI 弹窗，
-只有真 Windows 能验。
+
+**1.2.9 起在真 Windows 上验过**（Windows 11 + Windows PowerShell 5.1，无 pwsh 7 / bash / python3），
+那一轮修了 7 个问题，记在 [windows/FIXES-Windows.md](windows/FIXES-Windows.md)，其中三个是根本性的：
+
+- **体检全误报 fail**：PS 5.1 的 `.ps1` 里用 `& $runtime -e ...` 抓 Electron 的 stdout 拿不到东西，
+  改成「写临时 `.mjs` → `Start-Process` 重定向到文件 → 读文件」；
+- **测试写死 `pwsh`**：改成优先 `pwsh`、退回 `powershell`；
+- **测试依赖 bash + python3**：没有 bash 时改用 `.cmd` + `TcpListener` 造替身 app。
+
+另外补了 `-NoPopup`（无人值守测试时跳过 MessageBox，否则会挂死）。
+它仍然**不能代替所有机型**：桌面版 exe 的路径探测、GUI 弹窗只有真 Windows 能验。
 
 ### Windows 版同步（windows/dsh-guard.ps1）
 
@@ -150,4 +159,42 @@ $ pwsh -NoProfile -File windows/test.ps1
 ```
 cd windows
 pwsh -NoProfile -File test.ps1      # 11 项，在 Linux 上也能跑
+```
+
+---
+
+## 备份与回滚（1.2）
+
+**Windows 原生也能用（1.3.0 起）**：`windows\guard-backup.cmd create --json`，纯 PowerShell，不需要 bash/WSL。
+配置包是 `config.zip`（系统自带 `Compress-Archive`/`ZipFile`），硬链接用 `New-Item -ItemType HardLink`，
+契约与 Linux 版一致（差异见 [接口-备份.md](接口-备份.md) 第 7 节）。
+
+## 备份与回滚（1.2）
+
+`dsh-guard backup …` —— 硬链接快照，不是「压缩包存档」。原因见 [接口-备份.md](接口-备份.md)：
+实测压缩比天花板只有 2.2×，而 83 MB 的会话日志**本来就是 zstd**，再压只省 1.4%。
+
+```
+dsh-guard backup create [--reason R]     # 拍一张（显式操作，总是建）
+dsh-guard backup list                    # 有哪些
+dsh-guard backup verify <id>             # 校验（通过才进 last-good）
+dsh-guard backup restore <id> --dry-run  # 先看会改什么
+dsh-guard backup restore <id> --yes      # 真恢复；当前内容先挪进 pre-restore-<时间>/
+dsh-guard backup delete <id>             # 移进 trash/，不删
+dsh-guard backup prune --keep 7          # 裁剪，旧的进 trash/
+dsh-guard backup auto [--force]           # 给定时器用：没变化/太频繁直接跳过；--force 越过
+dsh-guard backup config                   # 看存哪、要不要带登录凭据
+dsh-guard backup config --root /mnt/bak   # 换保存位置（已有快照不搬）
+dsh-guard backup reveal                   # 在文件管理器里打开备份目录
+```
+
+- 一张快照 = `tree/`（`rsync --link-dest` 硬链接）+ `config.tar.zst`（只有配置）+ `manifest.json`
+- 排除 `attachments/`、`rea-engines/`、`rea-jdk/`、`cache/`——它们占了 `~/.dsh` 的 2.6G 且不可压
+- 删除、裁剪**只移动不删除**：`trash/`
+- 恢复默认 dry-run；`--yes` 前会先 verify，失败拒绝恢复
+
+定时：
+
+```
+./install.sh --timer     # 装 systemd --user 定时器，每天一次
 ```

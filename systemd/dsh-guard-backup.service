@@ -1,0 +1,10 @@
+[Unit]
+Description=dsh-guard 自动备份（硬链接快照，无变化则跳过）
+Documentation=file://%h/.local/bin/dsh-guard
+
+[Service]
+Type=oneshot
+# 备份引擎按 DSH_HOME 干活；auto 会在「无变化 / 太频繁」时直接退出 0
+ExecStart=%h/.local/bin/dsh-guard backup auto --json
+Nice=10
+IOSchedulingClass=idle

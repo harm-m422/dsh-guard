@@ -259,6 +259,18 @@ PYURL
   esac
 }
 
+# 备份子命令：实现放在同目录的 guard-backup.sh，这里只做分发。
+# 这样备份引擎可以独立测试，也不必把几百行塞进这个已经够长的脚本。
+if [ "${1:-}" = "backup" ]; then
+  shift
+  backup_bin="$(cd "$(dirname "$0")" && pwd)/guard-backup.sh"
+  if [ ! -x "$backup_bin" ]; then
+    echo "备份功能没安装：找不到 $backup_bin（重跑 install.sh）" >&2
+    exit 2
+  fi
+  exec "$backup_bin" "$@"
+fi
+
 # 调试/测试用：把真正会执行的启动命令打出来（解析逻辑只有一处）。
 if [ "${1:-}" = "--web-cmd" ]; then
   printf '%s\n' "$WEB_CMD"

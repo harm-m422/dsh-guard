@@ -1,4 +1,4 @@
-# dsh-guard.ps1 — Windows 桌面版的插件体检与三级启动恢复
+﻿# dsh-guard.ps1 — Windows 桌面版的插件体检与三级启动恢复
 #
 # 为什么不在应用里做：web boot 只要有一个插件没激活，应用就停在 "Failed to load plugins"，
 # 插件 ctx 都不存在，没有任何插件跑得起来。
@@ -25,6 +25,7 @@ param(
   [string]$AppPath = "",
   [switch]$Check,
   [switch]$NoLaunch,
+  [switch]$NoPopup,
   [int]$WaitSec = 120,
   [int]$GraceSec = 120,
   [string]$Runtime = ""
@@ -183,18 +184,36 @@ function Test-Plugin($name, $runtime) {
   $full = (Resolve-Path -LiteralPath $entry).Path
   if ($full -match '^[A-Za-z]:') { $url = "file:///" + ($full -replace '\\', '/') }
   else { $url = "file://" + ($full -replace '\\', '/') }
-  $code = "import('$url').then(()=>process.exit(0)).catch(e=>{console.error(String(e&&e.message||e));process.exit(1)})"
   if ($runtime -eq "") { return @{ name = $name; state = "unknown"; detail = "找不到可用的 node/桌面版运行时" } }
+
+  # PowerShell 5.1 在 .ps1 里用管道抓 Electron/GUI 的 stdout 会拿到空字符串，
+  # 于是所有插件都被误报 fail（1.2.8 仍存在）。改成把检查代码写成临时 .mjs，
+  # 再用 Start-Process 重定向输出，最后读文件——这条路在 5.1 下稳定。
+  $stamp = [guid]::NewGuid().ToString("N")
+  # 用 .NET 的临时目录，而不是 $env:TEMP —— 后者在某些环境（非 Windows、精简会话）是空的，
+  # Join-Path 会直接抛 "Cannot bind argument to parameter 'Path' because it is null"。
+  $tempDir = [System.IO.Path]::GetTempPath()
+  $js = Join-Path $tempDir ("dsh-guard-check-$stamp.mjs")
+  $outFile = Join-Path $tempDir ("dsh-guard-check-$stamp.out")
+  $errFile = Join-Path $tempDir ("dsh-guard-check-$stamp.err")
+  $jsText = "import('$url').then(()=>{console.log('ok');process.exit(0)}).catch(e=>{console.error(String(e&&e.message||e));process.exit(1)})"
+  [System.IO.File]::WriteAllText($js, $jsText, (New-Object System.Text.UTF8Encoding($false)))
   $old = $env:ELECTRON_RUN_AS_NODE
   $env:ELECTRON_RUN_AS_NODE = "1"
   try {
-    $out = & $runtime -e $code 2>&1
-    $ok = ($LASTEXITCODE -eq 0)
+    $p = Start-Process -FilePath $runtime -ArgumentList @($js) -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    $ok = ($p.ExitCode -eq 0)
+    $combined = ""
+    if (Test-Path $outFile) { $combined += (Get-Content $outFile -Raw -ErrorAction SilentlyContinue) }
+    if (Test-Path $errFile) { $combined += (Get-Content $errFile -Raw -ErrorAction SilentlyContinue) }
+    $combined = ($combined -replace '\s+', ' ').Trim()
   } finally {
     $env:ELECTRON_RUN_AS_NODE = $old
+    Remove-Item $js, $outFile, $errFile -Force -ErrorAction SilentlyContinue
   }
   if ($ok) { return @{ name = $name; state = "ok"; detail = "可加载" } }
-  return @{ name = $name; state = "fail"; detail = ($out -join " ").Substring(0, [Math]::Min(160, ($out -join " ").Length)) }
+  if ($combined.Length -gt 160) { $combined = $combined.Substring(0, 160) }
+  return @{ name = $name; state = "fail"; detail = $combined }
 }
 
 # ── 启动与健康判定 ───────────────────────────────────────────────────────────
@@ -203,7 +222,7 @@ function Start-AppWithLog($exe, $log) {
   # PowerShell 没有 Runspace 会直接抛，所以改成写文件 + 轮询。
   $err = "$log.err"
   Remove-Item -LiteralPath $log, $err -ErrorAction SilentlyContinue
-  $p = Start-Process -FilePath $exe -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
+  $p = Start-Process -FilePath $exe -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
   return $p
 }
 
@@ -309,7 +328,7 @@ if ($Check) { exit 0 }
 # 第一级：启动前停用导不进来的插件
 if ($bad.Count -gt 0) {
   foreach ($name in $bad) { if (Disable-Plugin $name) { Write-Host "已停用：$name（改动前已快照）" } }
-  if ($IsWindows -ne $false) {
+  if ($IsWindows -ne $false -and -not $NoPopup) {
     Add-Type -AssemblyName System.Windows.Forms | Out-Null
     [System.Windows.Forms.MessageBox]::Show(
       "这些插件无法被加载，已自动停用：`n`n" + ($bad -join "`n") + "`n`n如果这是刚更新的插件，去它的 Releases 下载新版。",
@@ -368,7 +387,7 @@ if ($app) {
 $tail = ((Get-LogText $log) -split "`n" | Select-Object -Last 5) -join " / "
 if ($tail) { $diag += "日志尾部：" + $tail }
 Write-Host ($diag -join "`n")
-if ($IsWindows -ne $false) {
+if ($IsWindows -ne $false -and -not $NoPopup) {
   Add-Type -AssemblyName System.Windows.Forms | Out-Null
   [System.Windows.Forms.MessageBox]::Show(
     "停用插件、干净启动都没能让它起来，问题大概不在插件，而在 harness 本身。`n`n" + ($diag -join "`n") + "`n`n建议重新安装。",
