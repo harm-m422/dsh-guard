@@ -537,6 +537,10 @@ function Get-ConfigFileList([string]$tree) {
 
 function Write-ConfigZip([string]$zip, $files) {
   if ([IO.File]::Exists($zip)) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+  # PS 5.1: loading only System.IO.Compression.FileSystem does not bring in the
+  # ZipArchiveMode enum -- load System.IO.Compression first or this throws
+  # 'Unable to find type [IO.Compression.ZipArchiveMode]'.
+  try { Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop } catch { }
   try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }
   $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
   try {
