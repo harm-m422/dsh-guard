@@ -24,31 +24,60 @@ CLI 的查找顺序：
 
 ## 装
 
-```bash
-# 1. 放进某个 profile 的 node_modules（纯 JS，无构建、无依赖）
-mkdir -p ~/.dsh/profiles/web/node_modules/dsh-guard-panel
-cp package.json index.js client.js README.md ~/.dsh/profiles/web/node_modules/dsh-guard-panel/
+**先确认装在哪个 profile**：设置页只显示当前运行 profile 里的插件。DSH Desktop 默认是
+`desktop`（`~/.dsh/profiles/desktop`），`dsh web` 通常是 `web`；装错 profile 设置里不会出现。
 
-# 2. 在 ~/.dsh/profiles/web/cordis.patch.yml 末尾加一行
+### DSH 0.3+（含桌面版）：走插件管理器
+
+`dsh-guard-panel/` 本身就是一个 bundle（`dsh.bundle.patch` → `cordis.patch.yml`）。把整个目录拷到
+`~/.dsh/local-packages/dsh-guard-panel/`，然后在 profile 的 `package.json` 里登记：
+
+```json
+{
+  "dependencies": {
+    "dsh-guard-panel": "link:C:/Users/<you>/.dsh/local-packages/dsh-guard-panel"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-guard-panel"]
+    }
+  }
+}
+```
+
+也可以直接对 `dsh-guard-panel` 目录调用 `plugin_manager` 的 `install_bundle`。装完**重启 DSH**。
+
+> 注意：DSH 0.3 用 pnpm 管 profile 依赖。不在 `dependencies` 里的手工插件，下次 pnpm 安装时会被
+> 挪进 `node_modules/.ignored/` —— 本地插件都登记成 `link:` 最稳。
+
+### 手工方式（旧版 / 不想动 pnpm）
+
+```bash
+# 1. 放进 profile 的 node_modules（纯 JS，无构建、无依赖）
+mkdir -p ~/.dsh/profiles/<profile>/node_modules/dsh-guard-panel
+cp package.json index.js client.js README.md ~/.dsh/profiles/<profile>/node_modules/dsh-guard-panel/
+
+# 2. 在 ~/.dsh/profiles/<profile>/cordis.patch.yml 末尾加
 - insert: {id: guard-panel, name: dsh-guard-panel}
 
-# 3. 重启 dsh web（插件的服务端路由要重启才在；客户端也要刷新页面）
+# 3. 重启/刷新（服务端路由要重启才在；客户端要刷新页面）
 ```
 
-YAML 写全展开的形式等价，两种都行：
+### Windows：还需要一个能被 `execFile` 执行的 CLI 入口
 
-```yaml
-- insert:
-    - id: guard-panel
-      name: dsh-guard-panel
+面板调用 `dsh-guard backup … --json`，而 Windows 上没有无扩展名的 `dsh-guard` 脚本，
+Node 的 `execFile` 也不能直接起 `.cmd`。做法是用 `windows/dsh-guard-shim.cs` 编译一个原生入口
+放到 `%USERPROFILE%\.local\bin\`（`resolveBin()` 的第二个查找位置）：
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin" | Out-Null
+Add-Type -TypeDefinition (Get-Content windows\dsh-guard-shim.cs -Raw) `
+  -OutputAssembly "$env:USERPROFILE\.local\bin\dsh-guard.exe" -OutputType ConsoleApplication -Language CSharp
+Copy-Item "$env:USERPROFILE\.local\bin\dsh-guard.exe" "$env:USERPROFILE\.local\bin\dsh-guard" -Force
 ```
 
-开发时可以不拷贝，直接软链：
-
-```bash
-ln -s /path/to/dsh-guard-panel ~/.dsh/profiles/web/node_modules/dsh-guard-panel
-```
-
+也可以设用户级环境变量 `DSH_GUARD_BIN=%USERPROFILE%\.local\bin\dsh-guard.exe`（需重启 DSH 生效）。
+细节见 `windows/FIXES-1.3.0-Windows.md`。
 ## 路由
 
 服务端注册**前缀路由** `/dsh-guard`，全部返回 `application/json; charset=utf-8`。

@@ -188,6 +188,19 @@ dsh web: http://127.0.0.1:<PORT>/?token=...
 
 `-WaitSec 30` 可以缩短等待，调试时很有用。
 
+### 设置页面板（可选，「guard · 备份」）
+
+设置里的备份页是独立插件 `dsh-guard-panel`，不随 CLI 安装。要点：
+
+- **Desktop 用的 profile 是 `desktop`**（`~/.dsh/profiles/desktop`），不是 `web`；装错 profile 不会显示。
+  `dsh-guard.ps1` 的 `-ProfileName` 默认是 `web`，体检桌面版时传 `-ProfileName desktop`。
+- DSH 0.3+ 用 pnpm 管 profile 依赖：把 `dsh-guard-panel/` 拷到 `~/.dsh/local-packages/`，在 profile 的
+  `package.json` 里登记 `"dsh-guard-panel": "link:..."` 并加入 `dsh.profile.bundles`，然后重启 DSH
+  （或直接用插件管理器的 `install_bundle`）。
+- Windows 上还要一个能被 `execFile` 执行的 CLI 入口：用 `windows/dsh-guard-shim.cs` 编出
+  `%USERPROFILE%\.local\bin\dsh-guard.exe` 并复制一份无扩展名的 `dsh-guard`（或设 `DSH_GUARD_BIN`）。
+
+完整步骤和验证见 `dsh-guard-panel/README.md` 与 `windows/FIXES-1.3.0-Windows.md` 第四节。
 ### 已知限制
 
 - 桌面版安装位置按三个常见路径找；不在其中就传 `-AppPath`。

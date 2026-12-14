@@ -68,3 +68,42 @@ if errorlevel 1 pause
 ## 三、回滚
 
 升级前把旧安装目录整目录备份成 `%USERPROFILE%\.dsh\guard.bak-<升级时间戳>\`；要回滚就把它拷回 `%USERPROFILE%\.dsh\guard\`。
+
+## 四、Windows 适配补充（2026-12-14）：设置页面板与 CLI 入口
+
+“设置里没有「guard · 备份」”的原因不是面板坏了，而是它**从来没装过**；旧文档又让人装进
+`profiles/web`，而 DSH Desktop 实际运行的是 `profiles/desktop`。另外 DSH 0.3 用 pnpm 管 profile
+依赖，手工放进 `node_modules` 的插件会在下次 pnpm 安装时被挪进 `.ignored/`。
+
+**装面板（Desktop）**
+
+1. 把 `dsh-guard-panel/` 拷到 `%USERPROFILE%\.dsh\local-packages\dsh-guard-panel\`；
+2. `%USERPROFILE%\.dsh\profiles\desktop\package.json`：
+   `dependencies` 加 `"dsh-guard-panel": "link:C:/Users/<you>/.dsh/local-packages/dsh-guard-panel"`，
+   `dsh.profile.bundles` 加 `"dsh-guard-panel"`；
+3. 用 `plugin_manager` 的 `install_bundle` 或 `pnpm install`（DSH 自带 pnpm，不在 PATH）；
+4. 重启 DSH → 设置里出现「guard · 备份」。
+
+> 同一 profile 里的其它本地插件（如 `dsh-memory-acc`）也要在 `dependencies` 里登记成 `link:`，
+> 否则 pnpm 会把它当“多余的包”搬走。
+
+**Windows 的 CLI 入口（shim）**
+
+面板用 `execFile` 调 `dsh-guard backup <子命令> --json`，且 `resolveBin()` 只认：
+`$DSH_GUARD_BIN` → `~/.local/bin/dsh-guard` → PATH 里的 `dsh-guard`（都是无扩展名路径）。
+Windows 上 Node 不能直接 `execFile` 一个 `.cmd`，所以需要原生 exe：
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.local\bin" | Out-Null
+Add-Type -TypeDefinition (Get-Content windows\dsh-guard-shim.cs -Raw) `
+  -OutputAssembly "$env:USERPROFILE\.local\bin\dsh-guard.exe" -OutputType ConsoleApplication -Language CSharp
+Copy-Item "$env:USERPROFILE\.local\bin\dsh-guard.exe" "$env:USERPROFILE\.local\bin\dsh-guard" -Force
+```
+
+`windows/dsh-guard-shim.cs` 接受 Linux 版契约（`backup` 开头会被剥掉），直接调
+`dsh-guard-backup.ps1`，stdout/stderr 原样转发、退出码原样返回（2/3 会被面板映射成 400/404）。
+也可以设 `DSH_GUARD_BIN=%USERPROFILE%\.local\bin\dsh-guard.exe`。
+
+**验证**：`& "$env:USERPROFILE\.local\bin\dsh-guard.exe" backup list --json` 应输出单行 JSON；
+`backup show no-such-id --json` 退出码 3；`backup frobnicate --json` 退出码 2；
+面板接口 `GET /dsh-guard/snapshots`（带浏览器登录 cookie）返回快照列表。

@@ -1,0 +1,4 @@
+# dsh-guard-panel: the Settings -> guard · 备份 section, speaking to the dsh-guard CLI.
+- insert:
+    - id: guard-panel
+      name: dsh-guard-panel
